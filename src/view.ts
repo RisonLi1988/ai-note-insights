@@ -3,7 +3,6 @@ import {
 	ItemView,
 	Notice,
 	TFile,
-	ToggleComponent,
 	type WorkspaceLeaf,
 } from "obsidian";
 import type { ProgressStage } from "./analyzer";
@@ -33,7 +32,6 @@ export class AIInsightsView extends ItemView {
 	private bodyEl!: HTMLElement;
 	private subtitleEl!: HTMLElement;
 	private analyzeBtn!: HTMLButtonElement;
-	private autoToggle!: ToggleComponent;
 
 	constructor(leaf: WorkspaceLeaf, private readonly plugin: AINoteInsightsPlugin) {
 		super(leaf);
@@ -62,25 +60,6 @@ export class AIInsightsView extends ItemView {
 		this.subtitleEl = titleWrap.createDiv({ cls: "ai-insights-subtitle" });
 
 		const actions = header.createDiv({ cls: "ai-insights-actions" });
-		const autoWrap = actions.createDiv({ cls: "ai-insights-auto" });
-		autoWrap.createSpan({
-			cls: "ai-insights-auto-label",
-			text: "自动",
-			attr: { title: "开启后打开笔记自动分析；关闭时需点击「分析」" },
-		});
-		this.autoToggle = new ToggleComponent(autoWrap)
-			.setValue(this.plugin.settings.autoAnalyze)
-			.onChange(async (value) => {
-				this.plugin.settings.autoAnalyze = value;
-				if (!value && this.busy) {
-					this.abortController?.abort();
-					this.abortController = null;
-					this.busy = false;
-					this.status = "";
-					this.render();
-				}
-				await this.plugin.saveSettings();
-			});
 		this.analyzeBtn = actions.createEl("button", {
 			cls: "mod-cta ai-insights-analyze-btn",
 			text: "分析",
@@ -178,9 +157,6 @@ export class AIInsightsView extends ItemView {
 			subtitle += ` · 已分析 ${time}`;
 		}
 		this.subtitleEl.textContent = subtitle;
-		if (this.autoToggle.getValue() !== this.plugin.settings.autoAnalyze) {
-			this.autoToggle.setValue(this.plugin.settings.autoAnalyze);
-		}
 		this.analyzeBtn.disabled = this.busy;
 		this.analyzeBtn.textContent = this.busy ? "分析中…" : "分析";
 		this.bodyEl.empty();

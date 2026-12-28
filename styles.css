@@ -41,18 +41,6 @@
 	font-size: var(--font-ui-smaller);
 }
 
-.ai-insights-auto {
-	display: flex;
-	align-items: center;
-	gap: var(--size-2-1);
-}
-
-.ai-insights-auto-label {
-	font-size: var(--font-ui-smaller);
-	color: var(--text-muted);
-	cursor: pointer;
-}
-
 .ai-insights-body {
 	flex: 1;
 	overflow-y: auto;
