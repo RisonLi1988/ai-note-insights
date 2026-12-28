@@ -1,9 +1,5 @@
 import { extractJson } from "./ai-client";
-import {
-	buildEvolutionPrompt,
-	buildRelatedNotesPrompt,
-	buildSummaryPrompt,
-} from "./prompts";
+import { buildEvolutionPrompt, buildOverviewPrompt } from "./prompts";
 import type {
 	AnalysisResult,
 	ChatMessage,
@@ -14,7 +10,7 @@ import type {
 } from "./types";
 
 export type ChatFn = (messages: ChatMessage[]) => Promise<string>;
-export type ProgressStage = "related" | "summary" | "evolution";
+export type ProgressStage = "overview" | "evolution";
 
 function toText(value: unknown): string {
 	return typeof value === "string" ? value.trim() : "";
@@ -140,7 +136,7 @@ export function parseEvolution(text: string, current?: NoteContext): EvolutionIn
 	};
 }
 
-/** 三阶段分析：语义相关笔记 -> 一句话总结 -> 基于相关笔记时间的观点变迁 */
+/** 两阶段分析：一句话总结 + 语义相关笔记（一次请求） -> 基于相关笔记时间的观点变迁 */
 export async function analyzeNote(
 	current: NoteContext,
 	candidates: NoteContext[],
@@ -148,17 +144,10 @@ export async function analyzeNote(
 	maxRelated: number,
 	onProgress?: (stage: ProgressStage) => void
 ): Promise<AnalysisResult> {
-	let related: RelatedNoteInsight[] = [];
-	if (candidates.length > 0) {
-		onProgress?.("related");
-		const relatedRaw = await chat(
-			buildRelatedNotesPrompt(current, candidates, maxRelated)
-		);
-		related = parseRelatedInsights(relatedRaw, candidates, maxRelated);
-	}
-
-	onProgress?.("summary");
-	const summary = parseSummary(await chat(buildSummaryPrompt(current)));
+	onProgress?.("overview");
+	const overviewRaw = await chat(buildOverviewPrompt(current, candidates, maxRelated));
+	const summary = parseSummary(overviewRaw);
+	const related = parseRelatedInsights(overviewRaw, candidates, maxRelated);
 
 	let evolution: EvolutionInsight | null = null;
 	const byPath = new Map(candidates.map((note) => [note.path, note]));

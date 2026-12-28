@@ -7,6 +7,8 @@ export interface NoteContext {
 	createdTs: number;
 	/** 截断后的笔记正文 */
 	content: string;
+	/** 文件修改时间，用于细粒度缓存校验 */
+	mtime?: number;
 }
 
 export interface RelatedNoteInsight {

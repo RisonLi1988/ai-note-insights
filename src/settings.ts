@@ -29,8 +29,8 @@ export const DEFAULT_SETTINGS: AIPluginSettings = {
 	maxTokens: 4096,
 	timeoutMs: 60000,
 	autoAnalyze: false,
-	maxCandidateNotes: 40,
-	maxCharsPerNote: 3000,
+	maxCandidateNotes: 12,
+	maxCharsPerNote: 1200,
 	maxRelatedNotes: 8,
 	excludeFolders: [],
 };

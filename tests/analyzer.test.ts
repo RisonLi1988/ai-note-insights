@@ -71,12 +71,11 @@ describe("解析 AI 输出", () => {
 });
 
 describe("analyzeNote 流水线", () => {
-	it("依次执行相关笔记、总结、观点变迁，并按相关结果构建对比上下文", async () => {
+	it("合并总结与相关笔记为一次请求，再按相关结果执行观点变迁", async () => {
 		const calls: ChatMessage[][] = [];
 		const stages: ProgressStage[] = [];
 		const responses = [
-			'{"related":[{"path":"早期.md","coreIdea":"资料库","relation":"同为知识观","score":90}]}',
-			'{"summary":"知识应从存储走向思考"}',
+			'{"summary":"知识应从存储走向思考","related":[{"path":"早期.md","coreIdea":"资料库","relation":"同为知识观","score":90}]}',
 			'{"timeline":[{"path":"早期.md","created":"2023-01-01","view":"资料库"}],"changes":[{"from":"资料库","to":"思考工具","shift":"强调使用"}],"conclusion":"由静态存储转向动态思考"}',
 		];
 		const chat = vi.fn(async (messages: ChatMessage[]) => {
@@ -86,8 +85,11 @@ describe("analyzeNote 流水线", () => {
 
 		const result = await analyzeNote(current, [early, middle], chat, 5, (stage) => stages.push(stage));
 
-		expect(calls).toHaveLength(3);
-		expect(stages).toEqual(["related", "summary", "evolution"]);
+		expect(calls).toHaveLength(2);
+		expect(stages).toEqual(["overview", "evolution"]);
+		expect(calls[0][0].content).toContain('"summary"');
+		expect(calls[0][1].content).toContain("早期.md");
+		expect(calls[0][1].content).toContain("中期.md");
 		expect(result.related).toHaveLength(1);
 		expect(result.summary).toBe("知识应从存储走向思考");
 		expect(result.evolution?.conclusion).toBe("由静态存储转向动态思考");
@@ -95,12 +97,12 @@ describe("analyzeNote 流水线", () => {
 			["当前.md", "知识应从存储走向思考"],
 			["早期.md", "资料库"],
 		]);
-		expect(calls[2][1].content).toContain("早期.md");
-		expect(calls[2][1].content).not.toContain("中期.md");
+		expect(calls[1][1].content).toContain("早期.md");
+		expect(calls[1][1].content).not.toContain("中期.md");
 	});
 
-	it("没有候选笔记时只生成一句话总结，不调用观点变迁", async () => {
-		const chat = vi.fn(async () => '{"summary":"核心思想"}');
+	it("没有候选笔记时只发一次总结请求，不调用观点变迁", async () => {
+		const chat = vi.fn(async () => '{"summary":"核心思想","related":[]}');
 		const result = await analyzeNote(current, [], chat, 5);
 		expect(chat).toHaveBeenCalledTimes(1);
 		expect(result.related).toEqual([]);

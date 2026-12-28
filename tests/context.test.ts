@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { CachedMetadata, MetadataCache, TFile, Vault } from "obsidian";
 import {
-	buildVaultSignature,
+	COARSE_SNIPPET_CHARS,
 	gatherContexts,
 	getCreatedInfo,
 	isPathExcluded,
@@ -89,6 +89,43 @@ describe("gatherContexts", () => {
 		expect(current.created).toBe("2024-01-03");
 		expect(candidates.map((c) => c.path)).toEqual(["旧.md", "中.md"]);
 		expect(candidates[0].content).toHaveLength(100);
-		expect(buildVaultSignature(files)).toContain("新.md@3");
+		expect(candidates[0].mtime).toBe(1);
+	});
+
+	it("只对入选候选读取长正文，其余笔记仅加载粗排摘要", async () => {
+		const files = [
+			file("当前.md", 5000, 5),
+			file("相关.md", 4000, 4),
+			file("无关1.md", 1000, 1),
+			file("无关2.md", 2000, 2),
+			file("无关3.md", 3000, 3),
+		];
+		const longBody = "知识管理与长期思考".repeat(100);
+		const contents: Record<string, string> = {
+			"当前.md": "知识管理与长期思考",
+			"相关.md": longBody,
+		};
+		const readPaths: string[] = [];
+		const vault = {
+			getMarkdownFiles: () => files,
+			cachedRead: async (f: TFile) => {
+				readPaths.push(f.path);
+				return contents[f.path] ?? "烘焙与旅行话题";
+			},
+		} as unknown as Vault;
+		const metadataCache = { getFileCache: () => null } as unknown as MetadataCache;
+
+		const { current, candidates } = await gatherContexts(files[0], vault, metadataCache, {
+			maxCandidateNotes: 1,
+			maxCharsPerNote: 800,
+			excludeFolders: [],
+		});
+		expect(current.content).toBe("知识管理与长期思考");
+		expect(candidates.map((c) => c.path)).toEqual(["相关.md"]);
+		expect(candidates[0].content).toHaveLength(800);
+		// 首轮每篇读一次；仅相关.md 为精排再读一次
+		expect(readPaths.filter((p) => p === "相关.md")).toHaveLength(2);
+		expect(readPaths.filter((p) => p === "无关1.md")).toHaveLength(1);
+		expect(COARSE_SNIPPET_CHARS).toBeLessThan(800);
 	});
 });

@@ -95,4 +95,38 @@ export class Notice {
 	constructor(_message: string) {}
 }
 
-export class TFile {}
+export class TFile {
+	path = "";
+	stat = { ctime: 0, mtime: 0 };
+
+	constructor(init?: Partial<Pick<TFile, "path" | "stat">>) {
+		if (init?.path !== undefined) this.path = init.path;
+		if (init?.stat !== undefined) this.stat = init.stat;
+	}
+}
+
+export class Plugin {
+	app: unknown;
+	constructor(app: unknown) {
+		this.app = app;
+	}
+	async loadData(): Promise<unknown> {
+		return null;
+	}
+	async saveData(_data: unknown): Promise<void> {}
+}
+
+export class PluginSettingTab {
+	containerEl: FakeElement;
+	constructor(_app: unknown, _plugin: unknown) {
+		this.containerEl = new FakeElement();
+	}
+}
+
+export class App {}
+
+export class Setting {
+	constructor(_containerEl: unknown) {}
+	setName(_name: string): this { return this; }
+	setDesc(_desc: string): this { return this; }
+}

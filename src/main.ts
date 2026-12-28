@@ -1,7 +1,7 @@
 import { Plugin, TFile } from "obsidian";
 import { AIClient, AIRequestError, buildChatEndpoint } from "./ai-client";
 import { analyzeNote, type ProgressStage } from "./analyzer";
-import { buildVaultSignature, gatherContexts } from "./context";
+import { gatherContexts } from "./context";
 import { DEFAULT_SETTINGS, type AIPluginSettings } from "./settings";
 import { AINoteInsightsSettingTab } from "./settings-tab";
 import type { AnalysisResult } from "./types";
@@ -10,6 +10,7 @@ import { AI_INSIGHTS_VIEW_TYPE, AIInsightsView } from "./view";
 interface CacheEntry {
 	key: string;
 	result: AnalysisResult;
+	candidateMtimes: Record<string, number>;
 }
 
 export default class AINoteInsightsPlugin extends Plugin {
@@ -110,7 +111,7 @@ export default class AINoteInsightsPlugin extends Plugin {
 
 	getCachedResult(file: TFile): AnalysisResult | null {
 		const entry = this.cache.get(file.path);
-		return entry && entry.key === this.buildCacheKey(file) ? entry.result : null;
+		return this.isCacheValid(file, entry) ? entry.result : null;
 	}
 
 	async analyzeActive(
@@ -121,9 +122,8 @@ export default class AINoteInsightsPlugin extends Plugin {
 		if (!this.isConfigured()) {
 			throw new AIRequestError("请先在插件设置中填写有效的 API 地址与模型名称");
 		}
-		const key = this.buildCacheKey(file);
 		const cached = this.cache.get(file.path);
-		if (cached?.key === key) return cached.result;
+		if (this.isCacheValid(file, cached)) return cached.result;
 
 		const { current, candidates } = await gatherContexts(
 			file,
@@ -140,8 +140,25 @@ export default class AINoteInsightsPlugin extends Plugin {
 			onProgress
 		);
 		if (signal?.aborted) throw new AIRequestError("分析已取消");
-		this.cache.set(file.path, { key, result });
+		const candidateMtimes = Object.fromEntries(
+			candidates.map((note) => [note.path, note.mtime ?? 0])
+		);
+		this.cache.set(file.path, {
+			key: this.buildCacheKey(file),
+			result,
+			candidateMtimes,
+		});
 		return result;
+	}
+
+	/** 仅当当前笔记、模型配置或入选候选笔记变化时重新分析，避免无关笔记改动导致缓存失效 */
+	private isCacheValid(file: TFile, entry?: CacheEntry): entry is CacheEntry {
+		if (!entry || entry.key !== this.buildCacheKey(file)) return false;
+		for (const [path, mtime] of Object.entries(entry.candidateMtimes)) {
+			const candidate = this.app.vault.getAbstractFileByPath(path);
+			if (!(candidate instanceof TFile) || candidate.stat.mtime !== mtime) return false;
+		}
+		return true;
 	}
 
 	private buildCacheKey(file: TFile): string {
@@ -154,8 +171,7 @@ export default class AINoteInsightsPlugin extends Plugin {
 			maxRelatedNotes: this.settings.maxRelatedNotes,
 			excludeFolders: this.settings.excludeFolders,
 		});
-		const vaultKey = buildVaultSignature(this.app.vault.getMarkdownFiles());
-		return `${file.path}@${file.stat.mtime}::${settingsKey}::${vaultKey}`;
+		return `${file.path}@${file.stat.mtime}::${settingsKey}`;
 	}
 
 	async loadSettings(): Promise<void> {

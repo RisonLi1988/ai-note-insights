@@ -44,18 +44,32 @@ export function buildRelatedNotesPrompt(
 	];
 }
 
-export function buildSummaryPrompt(current: NoteContext): ChatMessage[] {
+/** 将一句话总结与语义相关笔记合并为一次请求，避免重复发送当前笔记 */
+export function buildOverviewPrompt(
+	current: NoteContext,
+	candidates: NoteContext[],
+	maxRelated: number
+): ChatMessage[] {
 	return [
 		{
 			role: "system",
 			content: [
-				"你擅长提炼笔记的核心思想。请用一句简洁、准确的话概括整篇笔记最主要的主张或结论，不要复述细节，不要加解释。",
-				'只输出合法 JSON：{"summary":"一句话总结"}。',
+				"你是知识库语义分析助手。请用一句简洁、准确的话概括当前笔记最主要的主张或结论，并通过比较核心思想、论点与主题（而非仅凭标题、标签或双链）找出最相关的笔记。",
+				'只输出合法 JSON：{"summary":"一句话总结","related":[{"path":"候选路径","coreIdea":"该笔记的核心思想","relation":"与当前笔记的思想关联","score":0-100}]}。',
+				"path 必须原样取自候选列表，不得编造；score 表示语义相关度；不要输出 JSON 之外的文字。",
 			].join("\n"),
 		},
 		{
 			role: "user",
-			content: `请总结以下笔记的核心思想：\n\n${formatNote(current)}`,
+			content: [
+				"当前笔记：",
+				formatNote(current),
+				"",
+				"知识库候选笔记：",
+				formatCandidates(candidates),
+				"",
+				`请先用一句话总结当前笔记，再选出与当前笔记核心思想最相关的至多 ${maxRelated} 篇笔记，按 score 从高到低排列；没有真正相关的笔记时 related 返回 []。`,
+			].join("\n"),
 		},
 	];
 }

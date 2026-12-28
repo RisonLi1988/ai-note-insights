@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
 	buildEvolutionPrompt,
+	buildOverviewPrompt,
 	buildRelatedNotesPrompt,
-	buildSummaryPrompt,
 } from "../src/prompts";
 import type { NoteContext } from "../src/types";
 
@@ -24,10 +24,12 @@ describe("提示词构建", () => {
 		expect(messages[1].content).toContain("至多 5 篇");
 	});
 
-	it("一句话总结提示词包含笔记正文", () => {
-		const messages = buildSummaryPrompt(current);
+	it("合并提示词同时要求一句话总结与相关笔记，并包含当前笔记正文", () => {
+		const messages = buildOverviewPrompt(current, [early, middle], 5);
 		expect(messages[1].content).toContain("知识应当服务于长期思考");
-		expect(messages[0].content).toContain("一句话");
+		expect(messages[0].content).toContain("一句话总结");
+		expect(messages[0].content).toContain('"related"');
+		expect(messages[1].content).toContain("至多 5 篇");
 	});
 
 	it("观点变迁提示词按创建时间升序排列相关笔记", () => {

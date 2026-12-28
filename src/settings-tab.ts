@@ -91,8 +91,8 @@ export class AINoteInsightsSettingTab extends PluginSettingTab {
 
 		this.addNumberSetting("maxTokens", "最大输出 Token", "单次 AI 回复上限", 256, 32768, 256);
 		this.addNumberSetting("timeoutMs", "请求超时（毫秒）", "本地大模型可适当调大", 5000, 300000, 1000);
-		this.addNumberSetting("maxCandidateNotes", "候选笔记数量", "每次分析最多从库中抽取多少篇笔记送入模型", 1, 200, 1);
-		this.addNumberSetting("maxCharsPerNote", "单篇笔记字符上限", "超出部分截断，用于控制 token 消耗", 200, 20000, 100);
+		this.addNumberSetting("maxCandidateNotes", "精排候选数量", "先在本地按相关度粗排全库（每篇前 300 字），再取前 N 篇送入 AI 精排", 1, 200, 1);
+		this.addNumberSetting("maxCharsPerNote", "单篇笔记字符上限", "仅对入选候选与当前笔记生效，超出部分截断，用于控制 token 消耗", 200, 20000, 100);
 		this.addNumberSetting("maxRelatedNotes", "相关笔记返回数量", "语义相关笔记最多展示几篇", 1, 30, 1);
 
 		new Setting(containerEl)

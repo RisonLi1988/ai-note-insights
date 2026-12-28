@@ -1,4 +1,5 @@
 import type { CachedMetadata, MetadataCache, TFile, Vault } from "obsidian";
+import { rankNotes } from "./ranking";
 import type { NoteContext } from "./types";
 
 export interface ContextOptions {
@@ -6,6 +7,9 @@ export interface ContextOptions {
 	maxCharsPerNote: number;
 	excludeFolders: string[];
 }
+
+/** 本地粗排阶段每篇笔记只取的开头字符数，避免为全库加载长正文 */
+export const COARSE_SNIPPET_CHARS = 300;
 
 export function stripFrontmatter(content: string): string {
 	return content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "").trim();
@@ -50,7 +54,7 @@ function toTitle(path: string): string {
 	return name.replace(/\.md$/i, "");
 }
 
-/** 当候选超出上限时，按时间轴均匀采样，保留各个时期的笔记 */
+/** 当候选超出上限时，按时间轴均匀采样，保留首尾与中间时段 */
 export function sampleCandidates(sorted: NoteContext[], limit: number): NoteContext[] {
 	if (limit <= 0) return [];
 	if (sorted.length <= limit) return [...sorted];
@@ -68,7 +72,11 @@ export function sampleCandidates(sorted: NoteContext[], limit: number): NoteCont
 	return result;
 }
 
-/** 收集当前笔记与时间轴上均匀采样的候选笔记 */
+/**
+ * 两阶段收集上下文：
+ * 1. 全库只加载每篇笔记前 300 字做本地 BM25 粗排（不消耗 token）；
+ * 2. 仅对入选候选读取较长正文，供 AI 精排与观点变迁使用。
+ */
 export async function gatherContexts(
 	currentFile: TFile,
 	vault: Vault,
@@ -78,41 +86,52 @@ export async function gatherContexts(
 	const files = vault
 		.getMarkdownFiles()
 		.filter((file) => !isPathExcluded(file.path, options.excludeFolders));
+	const fileByPath = new Map(files.map((file) => [file.path, file]));
 	const maxChars = Math.max(100, options.maxCharsPerNote);
 
-	const contexts: NoteContext[] = [];
+	const briefs: NoteContext[] = [];
+	let currentRaw = "";
 	for (const file of files) {
 		const cache = metadataCache.getFileCache(file);
 		const { created, createdTs } = getCreatedInfo(file, cache);
-		const content = stripFrontmatter(await vault.cachedRead(file)).slice(0, maxChars);
-		contexts.push({
+		const raw = stripFrontmatter(await vault.cachedRead(file));
+		if (file.path === currentFile.path) currentRaw = raw;
+		briefs.push({
 			path: file.path,
 			title: toTitle(file.path),
 			created,
 			createdTs,
-			content,
+			content: raw.slice(0, COARSE_SNIPPET_CHARS),
+			mtime: file.stat?.mtime ?? 0,
 		});
 	}
-	contexts.sort((a, b) => a.createdTs - b.createdTs || a.path.localeCompare(b.path));
 
-	const current =
-		contexts.find((context) => context.path === currentFile.path) ?? {
-			path: currentFile.path,
-			title: toTitle(currentFile.path),
-			...getCreatedInfo(currentFile, metadataCache.getFileCache(currentFile)),
-			content: stripFrontmatter(await vault.cachedRead(currentFile)).slice(0, maxChars),
-		};
-	const candidates = sampleCandidates(
-		contexts.filter((context) => context.path !== current.path),
+	const currentBrief = briefs.find((brief) => brief.path === currentFile.path) ?? {
+		path: currentFile.path,
+		title: toTitle(currentFile.path),
+		...getCreatedInfo(currentFile, metadataCache.getFileCache(currentFile)),
+		content: "",
+		mtime: currentFile.stat?.mtime ?? 0,
+	};
+	const shortlist = rankNotes(
+		currentBrief,
+		briefs.filter((brief) => brief.path !== currentBrief.path),
 		options.maxCandidateNotes
 	);
-	return { current, candidates };
-}
 
-/** 用于判断知识库内容是否发生变化，从而决定缓存是否失效 */
-export function buildVaultSignature(files: TFile[]): string {
-	return files
-		.map((file) => `${file.path}@${file.stat.mtime}`)
-		.sort()
-		.join("|");
+	const candidates: NoteContext[] = [];
+	for (const brief of shortlist) {
+		let content = brief.content;
+		if (maxChars > content.length) {
+			const file = fileByPath.get(brief.path);
+			if (file) content = stripFrontmatter(await vault.cachedRead(file)).slice(0, maxChars);
+		}
+		candidates.push({ ...brief, content: content.slice(0, maxChars) });
+	}
+
+	const current: NoteContext = {
+		...currentBrief,
+		content: (currentRaw || stripFrontmatter(await vault.cachedRead(currentFile))).slice(0, maxChars),
+	};
+	return { current, candidates };
 }

@@ -12,8 +12,7 @@ import type { AnalysisResult } from "./types";
 export const AI_INSIGHTS_VIEW_TYPE = "ai-note-insights-view";
 
 const STAGE_LABELS: Record<ProgressStage, string> = {
-	related: "正在分析语义相关笔记…",
-	summary: "正在提炼一句话总结…",
+	overview: "正在匹配相关笔记并提炼总结…",
 	evolution: "正在梳理观点变迁…",
 };
 
