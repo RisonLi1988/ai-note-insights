@@ -1,0 +1,22 @@
+{
+  "name": "obsidian-ai-note-insights",
+  "version": "1.0.0",
+  "description": "AI-powered related notes, one-sentence summary and viewpoint evolution for Obsidian",
+  "main": "main.js",
+  "scripts": {
+    "dev": "node esbuild.config.mjs",
+    "build": "tsc --noEmit && node esbuild.config.mjs production",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "keywords": ["obsidian", "obsidian-plugin", "ai", "knowledge-base"],
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "builtin-modules": "^3.3.0",
+    "esbuild": "^0.24.0",
+    "obsidian": "^1.7.2",
+    "typescript": "^5.6.3",
+    "vitest": "^2.1.4"
+  }
+}
