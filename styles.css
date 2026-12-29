@@ -223,4 +223,6 @@
 	color: var(--text-error);
 	font-size: var(--font-ui-small);
 	line-height: 1.5;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
 }

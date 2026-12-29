@@ -37,9 +37,16 @@ describe("解析 AI 输出", () => {
 		]);
 	});
 
-	it("总结支持 JSON 与纯文本降级", () => {
+	it("总结支持 JSON 与纯文本降级，并跳过代码块标记", () => {
 		expect(parseSummary('{"summary":"知识服务于长期思考"}')).toBe("知识服务于长期思考");
 		expect(parseSummary("知识服务于长期思考。")).toBe("知识服务于长期思考。");
+		expect(parseSummary("```json\n不是合法 JSON")).toBe("不是合法 JSON");
+		expect(parseSummary('{"summary":"核心思想","related":[{"path":"截断')).toBe("核心思想");
+	});
+
+	it("模型输出非 JSON 时相关笔记解析安全降级为空数组", () => {
+		expect(parseRelatedInsights("模型只返回了纯文本说明", [early], 5)).toEqual([]);
+		expect(parseRelatedInsights('{"summary":"只有总结"}', [early], 5)).toEqual([]);
 	});
 
 	it("观点变迁解析结构化字段，并将时间轴按从新到旧排序且补齐当前笔记", () => {

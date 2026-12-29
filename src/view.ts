@@ -133,7 +133,9 @@ export class AIInsightsView extends ItemView {
 			this.result = result;
 		} catch (error) {
 			if (controller !== this.abortController) return;
-			this.error = error instanceof Error ? error.message : String(error);
+			const message = error instanceof Error ? error.message : String(error);
+			this.error = `分析失败：${message.trim() || "未知错误，请查看 Obsidian 开发者控制台"}`;
+			console.error("[AI 笔记洞察] 分析失败", error);
 		} finally {
 			if (controller === this.abortController) {
 				this.busy = false;

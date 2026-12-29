@@ -21,7 +21,12 @@ export function parseRelatedInsights(
 	candidates: NoteContext[],
 	maxRelated: number
 ): RelatedNoteInsight[] {
-	const parsed = extractJson<{ related?: unknown }>(text);
+	let parsed: { related?: unknown } | null = null;
+	try {
+		parsed = extractJson<{ related?: unknown }>(text);
+	} catch {
+		return [];
+	}
 	const byPath = new Map(candidates.map((note) => [note.path, note]));
 	if (!parsed || !Array.isArray(parsed.related)) return [];
 
@@ -51,12 +56,20 @@ export function parseSummary(text: string): string {
 		const summary = toText(parsed?.summary);
 		if (summary) return summary;
 	} catch {
-		// 模型未返回 JSON 时退化为纯文本处理
+		// 输出被 maxTokens 截断时，尝试从残片中抢救 summary 字段
+		const match = text.match(/"summary"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+		if (match) {
+			try {
+				return toText(JSON.parse(`"${match[1]}"`));
+			} catch {
+				return toText(match[1]);
+			}
+		}
 	}
 	const firstLine = text
 		.split("\n")
 		.map((line) => line.trim())
-		.find(Boolean) ?? "";
+		.find((line) => Boolean(line) && !/^```/i.test(line)) ?? "";
 	return firstLine.replace(/^["'「「]|["'」」]$/g, "").slice(0, 200);
 }
 

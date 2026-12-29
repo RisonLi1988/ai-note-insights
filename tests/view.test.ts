@@ -47,4 +47,15 @@ describe("侧边栏视图", () => {
 		await view.update();
 		expect(runAnalysis).toHaveBeenCalledTimes(2);
 	});
+
+	it("分析异常时展示可见的错误提示而非空白红条", async () => {
+		const { view, plugin, root } = makeView(false);
+		vi.spyOn(console, "error").mockImplementation(() => {});
+		plugin.analyzeActive = vi.fn(async () => {
+			throw new Error("");
+		});
+		await view.onOpen();
+		await view.runAnalysis();
+		expect(root.all().some((el) => el.textContent?.includes("分析失败：未知错误"))).toBe(true);
+	});
 });
