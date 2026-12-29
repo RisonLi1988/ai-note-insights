@@ -19,6 +19,12 @@ export interface AIPluginSettings {
 	maxRelatedNotes: number;
 	/** 排除的文件夹路径 */
 	excludeFolders: string[];
+	/** Embeddings 接口根地址；留空则仅使用本地关键词索引 */
+	embeddingBaseUrl: string;
+	/** Embeddings 模型名称，如 nomic-embed-text、bge-m3、text-embedding-3-small */
+	embeddingModel: string;
+	/** Embeddings 专用 Key；留空时远程接口复用 apiKey，本地 Ollama 无需填写 */
+	embeddingApiKey: string;
 }
 
 export const DEFAULT_SETTINGS: AIPluginSettings = {
@@ -29,8 +35,11 @@ export const DEFAULT_SETTINGS: AIPluginSettings = {
 	maxTokens: 4096,
 	timeoutMs: 60000,
 	autoAnalyze: false,
-	maxCandidateNotes: 12,
+	maxCandidateNotes: 20,
 	maxCharsPerNote: 1200,
 	maxRelatedNotes: 8,
 	excludeFolders: [],
+	embeddingBaseUrl: "",
+	embeddingModel: "nomic-embed-text",
+	embeddingApiKey: "",
 };

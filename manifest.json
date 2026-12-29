@@ -1,7 +1,7 @@
 {
   "id": "ai-note-insights",
   "name": "AI 笔记洞察",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "minAppVersion": "1.4.0",
   "description": "接入自定义 AI 模型，结合知识库内容分析语义相关笔记、一句话总结与观点变迁。",
   "author": "Rison",

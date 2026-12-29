@@ -1,8 +1,18 @@
+import { cosineSimilarity } from "./embeddings";
+import type { IndexEntry } from "./index-store";
+
 export interface RankableNote {
 	path: string;
 	title: string;
 	createdTs: number;
 	content: string;
+}
+
+export interface RankOptions {
+	/** 额外加权分（如语义相似度、标签/双链重合），键为笔记路径 */
+	bonus?: Map<string, number>;
+	/** 按相关度直接入选的名额比例，其余按时间分层补足 */
+	relevanceRatio?: number;
 }
 
 /** 中英混排分词：英文/数字词 + 中文二元组，无需外部分词依赖 */
@@ -36,13 +46,14 @@ function totalTerms(tf: Map<string, number>): number {
 }
 
 /**
- * 本地 BM25-lite 粗排：按词汇重合度打分（标题权重更高），并为时间轴预留分层名额，
- * 避免只挑出近期笔记而丢失早期观点。纯本地计算，不消耗 token。
+ * 本地 BM25-lite 粗排：按词汇重合度打分（标题权重更高），可叠加语义与标签加权，
+ * 并为时间轴预留分层名额，避免只挑出近期笔记而丢失早期观点。纯本地计算，不消耗 token。
  */
 export function rankNotes<T extends RankableNote>(
 	current: Pick<RankableNote, "title" | "content" | "createdTs">,
 	notes: T[],
-	limit: number
+	limit: number,
+	options: RankOptions = {}
 ): T[] {
 	if (limit <= 0 || notes.length === 0) return [];
 	if (notes.length <= limit) return [...notes];
@@ -73,6 +84,7 @@ export function rankNotes<T extends RankableNote>(
 			const queryWeight = (queryCount * 2.2) / (queryCount + 1.2);
 			score += idf * tfNorm * queryWeight;
 		}
+		score += options.bonus?.get(note.path) ?? 0;
 		return { note, score };
 	});
 	scored.sort(
@@ -85,7 +97,7 @@ export function rankNotes<T extends RankableNote>(
 
 	const result: T[] = [];
 	const chosen = new Set<string>();
-	const relevanceSlots = Math.ceil(limit * 0.7);
+	const relevanceSlots = Math.ceil(limit * (options.relevanceRatio ?? 0.7));
 	for (const item of scored) {
 		if (result.length >= relevanceSlots || item.score <= 0) break;
 		result.push(item.note);
@@ -118,4 +130,67 @@ export function rankNotes<T extends RankableNote>(
 		}
 	}
 	return result;
+}
+
+interface IndexedRankable extends RankableNote {
+	tags: string[];
+	links: string[];
+	headings: string[];
+	embedding?: number[];
+}
+
+type RankableIndexEntry = IndexEntry & RankableNote;
+
+const SEMANTIC_WEIGHT = 30;
+const TAG_WEIGHT = 4;
+const LINK_WEIGHT = 3;
+
+function indexedText(
+	entry: Pick<IndexEntry, "title" | "tags" | "headings" | "links" | "snippet"> | IndexedRankable
+): string {
+	const body = "content" in entry ? entry.content : entry.snippet;
+	return [
+		entry.title,
+		entry.title,
+		entry.tags.join(" "),
+		entry.headings.join(" "),
+		entry.links.join(" "),
+		body.slice(0, 800),
+	].join(" ");
+}
+
+/** 基于持久化索引的混合检索：BM25 + 标签/双链 + 语义向量相似度 + 时间分层 */
+export function rankIndexedEntries(
+	current: Pick<IndexEntry, "title" | "tags" | "headings" | "links" | "snippet" | "createdTs" | "embedding"> & {
+		content?: string;
+	},
+	entries: IndexEntry[],
+	limit: number
+): IndexEntry[] {
+	const currentTags = new Set(current.tags);
+	const currentLinks = new Set(current.links);
+	const bonus = new Map<string, number>();
+	for (const entry of entries) {
+		let score = 0;
+		const sharedTags = entry.tags.filter((tag) => currentTags.has(tag)).length;
+		const sharedLinks = entry.links.filter((link) => currentLinks.has(link)).length;
+		score += sharedTags * TAG_WEIGHT + sharedLinks * LINK_WEIGHT;
+		if (current.embedding?.length && entry.embedding?.length) {
+			score += cosineSimilarity(current.embedding, entry.embedding) * SEMANTIC_WEIGHT;
+		}
+		if (score > 0) bonus.set(entry.path, score);
+	}
+	const notes: RankableIndexEntry[] = entries.map((entry) => ({
+		...entry,
+		content: indexedText(entry),
+		title: `${entry.title} ${entry.tags.join(" ")} ${entry.headings.join(" ")}`,
+	}));
+	const ranked = rankNotes(
+		{ title: `${current.title} ${current.tags.join(" ")} ${current.headings.join(" ")}`, createdTs: current.createdTs, content: indexedText(current) },
+		notes,
+		limit,
+		{ bonus, relevanceRatio: current.embedding?.length ? 0.8 : 0.75 }
+	);
+	const byPath = new Map(entries.map((entry) => [entry.path, entry]));
+	return ranked.map((note) => byPath.get(note.path) ?? note);
 }

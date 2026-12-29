@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { rankNotes, termFrequency, tokenize } from "../src/ranking";
+import { rankIndexedEntries, rankNotes, termFrequency, tokenize } from "../src/ranking";
 import type { RankableNote } from "../src/ranking";
+import type { IndexEntry } from "../src/index-store";
 
 function note(path: string, createdTs: number, content: string): RankableNote {
 	return { path, title: path.replace(/\.md$/, ""), createdTs, content };
@@ -44,5 +45,41 @@ describe("本地粗排", () => {
 		const current = note("当前.md", 1000, "内容");
 		expect(rankNotes(current, [], 5)).toEqual([]);
 		expect(rankNotes(current, [note("其他.md", 1000, "内容")], 0)).toEqual([]);
+	});
+});
+
+describe("索引混合检索", () => {
+	function entry(path: string, createdTs: number, snippet: string, overrides: Partial<IndexEntry> = {}): IndexEntry {
+		return {
+			path,
+			title: path.replace(/\.md$/, ""),
+			created: new Date(createdTs).toISOString().slice(0, 10),
+			createdTs,
+			mtime: createdTs,
+			tags: [],
+			links: [],
+			headings: [],
+			snippet,
+			indexSignature: "none::1200",
+			...overrides,
+		};
+	}
+
+	it("语义相似且标签一致的笔记即使措辞不同也能排到前面", () => {
+		const current = entry("当前.md", 5000, "如何建立长期知识体系", {
+			tags: ["知识管理"],
+			embedding: [100, 0, 0],
+		});
+		const entries = [
+			entry("无关.md", 1000, "制作咖啡与冲煮水温", { embedding: [0, 100, 0] }),
+			entry("语义相关.md", 2000, "让信息沉淀为可复用的思考框架", {
+				tags: ["知识管理"],
+				embedding: [98, 10, 0],
+			}),
+			entry("字面重合.md", 3000, "长期知识体系清单", { embedding: [10, 90, 0] }),
+		];
+		const ranked = rankIndexedEntries(current, entries, 2);
+		expect(ranked[0].path).toBe("语义相关.md");
+		expect(ranked).toHaveLength(2);
 	});
 });

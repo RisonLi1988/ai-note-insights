@@ -91,7 +91,7 @@ export class AINoteInsightsSettingTab extends PluginSettingTab {
 
 		this.addNumberSetting("maxTokens", "最大输出 Token", "单次 AI 回复上限", 256, 32768, 256);
 		this.addNumberSetting("timeoutMs", "请求超时（毫秒）", "本地大模型可适当调大", 5000, 300000, 1000);
-		this.addNumberSetting("maxCandidateNotes", "精排候选数量", "先在本地按相关度粗排全库（每篇前 300 字），再取前 N 篇送入 AI 精排", 1, 200, 1);
+		this.addNumberSetting("maxCandidateNotes", "精排候选数量", "从持久化索引中混合检索后取前 N 篇送入 AI 精排", 1, 200, 1);
 		this.addNumberSetting("maxCharsPerNote", "单篇笔记字符上限", "仅对入选候选与当前笔记生效，超出部分截断，用于控制 token 消耗", 200, 20000, 100);
 		this.addNumberSetting("maxRelatedNotes", "相关笔记返回数量", "语义相关笔记最多展示几篇", 1, 30, 1);
 
@@ -105,6 +105,67 @@ export class AINoteInsightsSettingTab extends PluginSettingTab {
 						this.plugin.settings.autoAnalyze = value;
 						await this.plugin.saveSettings();
 					})
+			);
+
+		containerEl.createEl("h3", { text: "语义索引（可选）" });
+		containerEl.createEl("p", {
+			cls: "setting-item-description",
+			text: "配置 Embeddings 接口后，会为每篇笔记生成向量并保存在库内 .obsidian/plugins/ai-note-insights/index/，多设备共享、避免重复索引；留空则仅使用本地关键词与标签双链索引。推荐本地 Ollama：地址 http://localhost:11434/v1，模型 nomic-embed-text 或 bge-m3。",
+		});
+
+		new Setting(containerEl)
+			.setName("Embeddings 地址")
+			.setDesc("兼容 OpenAI /v1/embeddings 或 Ollama /v1/embeddings；留空关闭向量索引")
+			.addText((text) =>
+				text
+					.setPlaceholder("http://localhost:11434/v1")
+					.setValue(this.plugin.settings.embeddingBaseUrl)
+					.onChange(async (value) => {
+						this.plugin.settings.embeddingBaseUrl = value;
+						await this.plugin.saveSettings();
+					})
+			);
+
+		new Setting(containerEl)
+			.setName("Embeddings 模型")
+			.setDesc("如 nomic-embed-text、bge-m3、text-embedding-3-small")
+			.addText((text) =>
+				text
+					.setPlaceholder("nomic-embed-text")
+					.setValue(this.plugin.settings.embeddingModel)
+					.onChange(async (value) => {
+						this.plugin.settings.embeddingModel = value;
+						await this.plugin.saveSettings();
+					})
+			);
+
+		new Setting(containerEl)
+			.setName("Embeddings API Key")
+			.setDesc("本地 Ollama 留空；远程服务留空时复用上方 API Key")
+			.addText((text) => {
+				text.inputEl.type = "password";
+				text
+					.setPlaceholder("可选")
+					.setValue(this.plugin.settings.embeddingApiKey)
+					.onChange(async (value) => {
+						this.plugin.settings.embeddingApiKey = value;
+						await this.plugin.saveSettings();
+					});
+			});
+
+		new Setting(containerEl)
+			.setName("重建索引")
+			.setDesc("清除并重新生成全库索引（含向量），用于模型或设置变更后刷新")
+			.addButton((button) =>
+				button.setButtonText("重建").onClick(async () => {
+					button.setDisabled(true);
+					try {
+						await this.plugin.rebuildIndex();
+						new Notice("索引已重建");
+					} finally {
+						button.setDisabled(false);
+					}
+				})
 			);
 
 		new Setting(containerEl)

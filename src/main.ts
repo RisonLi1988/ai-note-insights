@@ -1,7 +1,10 @@
-import { Plugin, TFile } from "obsidian";
+import { Plugin, TAbstractFile, TFile } from "obsidian";
 import { AIClient, AIRequestError, buildChatEndpoint } from "./ai-client";
 import { analyzeNote, type ProgressStage } from "./analyzer";
-import { gatherContexts } from "./context";
+import { isPathExcluded } from "./context";
+import { EmbeddingClient, isEmbeddingsEnabled } from "./embeddings";
+import { embeddingText, entryToContext, IndexStore, type IndexEntry } from "./index-store";
+import { rankIndexedEntries } from "./ranking";
 import { DEFAULT_SETTINGS, type AIPluginSettings } from "./settings";
 import { AINoteInsightsSettingTab } from "./settings-tab";
 import type { AnalysisResult } from "./types";
@@ -13,12 +16,25 @@ interface CacheEntry {
 	candidateMtimes: Record<string, number>;
 }
 
+const INDEX_DEBOUNCE_MS = 1500;
+const EMBEDDING_BATCH_SIZE = 8;
+
 export default class AINoteInsightsPlugin extends Plugin {
 	settings: AIPluginSettings = { ...DEFAULT_SETTINGS };
 	private cache = new Map<string, CacheEntry>();
+	private indexStore!: IndexStore;
+	private indexTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	private embeddingAbort = new AbortController();
+	private embeddingBusy = false;
 
 	async onload(): Promise<void> {
 		await this.loadSettings();
+		this.indexStore = new IndexStore(
+			this.app.vault,
+			this.app.metadataCache,
+			() => this.settings,
+			this.app.vault.configDir
+		);
 
 		this.registerView(
 			AI_INSIGHTS_VIEW_TYPE,
@@ -50,7 +66,31 @@ export default class AINoteInsightsPlugin extends Plugin {
 				void this.refreshViews();
 			},
 		});
+		this.addCommand({
+			id: "rebuild-ai-insights-index",
+			name: "重建 AI 洞察索引",
+			callback: () => void this.rebuildIndex(),
+		});
 		this.addSettingTab(new AINoteInsightsSettingTab(this.app, this));
+
+		const onNoteChanged = (file: TAbstractFile): void => {
+			if (file instanceof TFile && file.extension === "md") this.scheduleIndex(file.path);
+		};
+		this.registerEvent(this.app.vault.on("create", onNoteChanged));
+		this.registerEvent(this.app.vault.on("modify", onNoteChanged));
+		this.registerEvent(this.app.vault.on("delete", (file) => {
+			if (file instanceof TFile) {
+				this.cancelScheduledIndex(file.path);
+				void this.indexStore.remove(file.path);
+			}
+		}));
+		this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
+			if (file instanceof TFile) {
+				this.cancelScheduledIndex(oldPath);
+				void this.indexStore.remove(oldPath);
+				if (file.extension === "md") this.scheduleIndex(file.path);
+			}
+		}));
 
 		this.registerEvent(
 			this.app.workspace.on("file-open", () => void this.refreshViews())
@@ -70,6 +110,9 @@ export default class AINoteInsightsPlugin extends Plugin {
 	}
 
 	async onunload(): Promise<void> {
+		this.embeddingAbort.abort();
+		for (const timer of this.indexTimers.values()) clearTimeout(timer);
+		this.indexTimers.clear();
 		this.app.workspace.detachLeavesOfType(AI_INSIGHTS_VIEW_TYPE);
 	}
 
@@ -125,12 +168,30 @@ export default class AINoteInsightsPlugin extends Plugin {
 		const cached = this.cache.get(file.path);
 		if (this.isCacheValid(file, cached)) return cached.result;
 
-		const { current, candidates } = await gatherContexts(
-			file,
-			this.app.vault,
-			this.app.metadataCache,
-			this.settings
+		await this.ensureIndex(file);
+		const { entries } = await this.indexStore.list();
+		const byPath = new Map(entries.map((entry) => [entry.path, entry]));
+		let currentEntry = byPath.get(file.path);
+		if (!currentEntry) {
+			currentEntry = await this.indexStore.buildEntry(file);
+			await this.indexStore.save(currentEntry);
+		}
+
+		const maxChars = Math.max(100, this.settings.maxCharsPerNote);
+		const shortlist = rankIndexedEntries(
+			{ ...currentEntry, content: currentEntry.snippet.slice(0, 800) },
+			entries.filter((entry) => entry.path !== file.path),
+			this.settings.maxCandidateNotes
 		);
+		if (isEmbeddingsEnabled(this.settings)) {
+			void this.enrichEmbeddings(
+				shortlist.map((entry) => entry.path),
+				entries.map((entry) => entry.path)
+			);
+		}
+
+		const current = entryToContext(currentEntry, maxChars);
+		const candidates = shortlist.map((entry) => entryToContext(entry, maxChars));
 		const client = new AIClient(this.settings);
 		const result = await analyzeNote(
 			current,
@@ -170,8 +231,147 @@ export default class AINoteInsightsPlugin extends Plugin {
 			maxCharsPerNote: this.settings.maxCharsPerNote,
 			maxRelatedNotes: this.settings.maxRelatedNotes,
 			excludeFolders: this.settings.excludeFolders,
+			embeddingBaseUrl: this.settings.embeddingBaseUrl,
+			embeddingModel: this.settings.embeddingModel,
+			embeddingApiKey: this.settings.embeddingApiKey,
 		});
 		return `${file.path}@${file.stat.mtime}::${settingsKey}`;
+	}
+
+	private cancelScheduledIndex(path: string): void {
+		const timer = this.indexTimers.get(path);
+		if (timer) clearTimeout(timer);
+		this.indexTimers.delete(path);
+	}
+
+	private scheduleIndex(path: string): void {
+		if (isPathExcluded(path, this.settings.excludeFolders)) return;
+		this.cancelScheduledIndex(path);
+		const timer = setTimeout(() => {
+			this.indexTimers.delete(path);
+			void this.indexNote(path);
+		}, INDEX_DEBOUNCE_MS);
+		this.indexTimers.set(path, timer);
+	}
+
+	private async indexNote(path: string): Promise<IndexEntry | null> {
+		const file = this.app.vault.getAbstractFileByPath(path);
+		if (!(file instanceof TFile) || file.extension !== "md") return null;
+		if (isPathExcluded(path, this.settings.excludeFolders)) return null;
+		const existing = await this.indexStore.read(path);
+		if (this.indexStore.isFresh(existing, file)) return existing;
+		const entry = await this.indexStore.buildEntry(file);
+		await this.tryEmbedEntry(entry);
+		await this.indexStore.save(entry);
+		return entry;
+	}
+
+	private async tryEmbedEntry(entry: IndexEntry): Promise<boolean> {
+		if (!isEmbeddingsEnabled(this.settings)) return true;
+		try {
+			entry.embedding = await new EmbeddingClient(this.settings).embedOne(
+				embeddingText(entry),
+				this.embeddingAbort.signal
+			);
+			return true;
+		} catch (error) {
+			console.warn("[AI 笔记洞察] 生成向量失败，暂退回本地关键词检索", error);
+			return false;
+		}
+	}
+
+	/** 首次分析或设置变更时补齐全库轻量索引；向量索引在后台增量生成，不阻塞分析 */
+	private async ensureIndex(currentFile: TFile): Promise<void> {
+		const { entries, staleIndexPaths } = await this.indexStore.list();
+		if (staleIndexPaths.length) void this.indexStore.prune(staleIndexPaths);
+		const byPath = new Map(entries.map((entry) => [entry.path, entry]));
+
+		for (const entry of entries) {
+			if (isPathExcluded(entry.path, this.settings.excludeFolders)) {
+				void this.indexStore.remove(entry.path);
+				byPath.delete(entry.path);
+			}
+		}
+		const files = this.app.vault
+			.getMarkdownFiles()
+			.filter((file) => !isPathExcluded(file.path, this.settings.excludeFolders));
+		for (const file of files) {
+			const existing = byPath.get(file.path) ?? null;
+			if (this.indexStore.isFresh(existing, file)) continue;
+			const entry = await this.indexStore.buildEntry(file);
+			await this.indexStore.save(entry);
+			byPath.set(file.path, entry);
+		}
+		if (isEmbeddingsEnabled(this.settings)) {
+			const currentEntry = byPath.get(currentFile.path);
+			if (currentEntry && !currentEntry.embedding?.length) {
+				await this.tryEmbedEntry(currentEntry);
+				if (currentEntry.embedding?.length) await this.indexStore.save(currentEntry);
+			}
+		}
+	}
+
+	/** 优先为候选笔记补齐向量，随后在后台补齐全库，跨设备复用已生成的索引 */
+	private async enrichEmbeddings(priorityPaths: string[], allPaths: string[]): Promise<void> {
+		if (this.embeddingBusy || this.embeddingAbort.signal.aborted) return;
+		this.embeddingBusy = true;
+		const seen = new Set<string>();
+		const pending: string[] = [];
+		for (const path of [...priorityPaths, ...allPaths]) {
+			if (!seen.has(path)) {
+				seen.add(path);
+				pending.push(path);
+			}
+		}
+		try {
+			const client = new EmbeddingClient(this.settings);
+			for (let i = 0; i < pending.length; i += EMBEDDING_BATCH_SIZE) {
+				if (this.embeddingAbort.signal.aborted) break;
+				const batchPaths: string[] = [];
+				const batchTexts: string[] = [];
+				for (const path of pending.slice(i, i + EMBEDDING_BATCH_SIZE)) {
+					const entry = await this.indexStore.read(path);
+					if (!entry || entry.embedding?.length || entry.embeddingModel !== this.settings.embeddingModel.trim()) {
+						continue;
+					}
+					batchPaths.push(path);
+					batchTexts.push(embeddingText(entry));
+				}
+				if (batchTexts.length === 0) continue;
+				try {
+					const vectors = await client.embed(batchTexts, this.embeddingAbort.signal);
+					for (let j = 0; j < batchPaths.length; j++) {
+						const entry = await this.indexStore.read(batchPaths[j]);
+						if (!entry) continue;
+						entry.embedding = vectors[j];
+						entry.embeddingModel = this.settings.embeddingModel.trim();
+						await this.indexStore.save(entry);
+					}
+				} catch (error) {
+					console.warn("[AI 笔记洞察] 批量生成向量失败，稍后重试", error);
+					break;
+				}
+			}
+		} finally {
+			this.embeddingBusy = false;
+		}
+	}
+
+	async rebuildIndex(): Promise<void> {
+		const { entries } = await this.indexStore.list();
+		for (const entry of entries) await this.indexStore.remove(entry.path);
+		const files = this.app.vault
+			.getMarkdownFiles()
+			.filter((file) => !isPathExcluded(file.path, this.settings.excludeFolders));
+		for (const file of files) {
+			const entry = await this.indexStore.buildEntry(file);
+			await this.indexStore.save(entry);
+		}
+		if (isEmbeddingsEnabled(this.settings)) {
+			void this.enrichEmbeddings([], files.map((file) => file.path));
+		}
+		this.cache.clear();
+		await this.refreshViews();
 	}
 
 	async loadSettings(): Promise<void> {

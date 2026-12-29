@@ -95,13 +95,19 @@ export class Notice {
 	constructor(_message: string) {}
 }
 
-export class TFile {
+export class TAbstractFile {
 	path = "";
+}
+
+export class TFile extends TAbstractFile {
+	extension = "md";
 	stat = { ctime: 0, mtime: 0 };
 
-	constructor(init?: Partial<Pick<TFile, "path" | "stat">>) {
+	constructor(init?: Partial<Pick<TFile, "path" | "stat" | "extension">>) {
+		super();
 		if (init?.path !== undefined) this.path = init.path;
 		if (init?.stat !== undefined) this.stat = init.stat;
+		if (init?.extension !== undefined) this.extension = init.extension;
 	}
 }
 
@@ -114,6 +120,12 @@ export class Plugin {
 		return null;
 	}
 	async saveData(_data: unknown): Promise<void> {}
+	registerEvent(_ref: unknown): void {}
+	registerView(_type: string, _factory: unknown): void {}
+	registerHoverLinkSource(_source: string, _info: unknown): void {}
+	addRibbonIcon(_icon: string, _title: string, _callback: unknown): void {}
+	addCommand(_command: unknown): void {}
+	addSettingTab(_tab: unknown): void {}
 }
 
 export class PluginSettingTab {
