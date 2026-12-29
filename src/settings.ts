@@ -1,3 +1,5 @@
+export const DEFAULT_INDEX_PATH = "AI 笔记洞察索引.md";
+
 export interface AIPluginSettings {
 	/** OpenAI 兼容的 API 根地址，例如 https://api.openai.com/v1 或 http://localhost:11434/v1 */
 	baseUrl: string;
@@ -25,6 +27,8 @@ export interface AIPluginSettings {
 	embeddingModel: string;
 	/** Embeddings 专用 Key；留空时远程接口复用 apiKey，本地 Ollama 无需填写 */
 	embeddingApiKey: string;
+	/** 单文件 Markdown 索引在笔记库中的路径 */
+	indexPath: string;
 }
 
 export const DEFAULT_SETTINGS: AIPluginSettings = {
@@ -42,4 +46,5 @@ export const DEFAULT_SETTINGS: AIPluginSettings = {
 	embeddingBaseUrl: "",
 	embeddingModel: "nomic-embed-text",
 	embeddingApiKey: "",
+	indexPath: DEFAULT_INDEX_PATH,
 };

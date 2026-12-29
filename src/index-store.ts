@@ -1,7 +1,7 @@
 import { TFile, type MetadataCache, type Vault } from "obsidian";
 import { getCreatedInfo } from "./context";
 import { isEmbeddingsEnabled } from "./embeddings";
-import type { AIPluginSettings } from "./settings";
+import { DEFAULT_INDEX_PATH, type AIPluginSettings } from "./settings";
 import type { NoteContext } from "./types";
 
 export interface IndexEntry {
@@ -22,10 +22,18 @@ export interface IndexEntry {
 
 export const SNIPPET_CHARS = 2000;
 export const EMBEDDING_INPUT_CHARS = 800;
+export { DEFAULT_INDEX_PATH };
+const HEADER = "# AI 笔记洞察索引\n> 由 AI 笔记洞察插件自动生成，请勿手动修改。\n";
+const SECTION_PREFIX = "## 路径: ";
+const SNIPPET_FENCE = "```text";
 
 export function buildIndexSignature(settings: AIPluginSettings): string {
 	const model = isEmbeddingsEnabled(settings) ? settings.embeddingModel.trim() : "none";
 	return `${model}::${Math.max(100, settings.maxCharsPerNote)}`;
+}
+
+export function isIndexFile(path: string, settings: AIPluginSettings): boolean {
+	return path === (settings.indexPath.trim() || DEFAULT_INDEX_PATH);
 }
 
 function parseTagValue(value: unknown): string[] {
@@ -88,87 +96,170 @@ export function entryToContext(entry: IndexEntry, maxChars: number): NoteContext
 	};
 }
 
-/** 将索引按「一篇笔记一个 JSON 文件」保存在库内，便于多端同步且避免单文件冲突 */
+function splitMeta(value: string): string[] {
+	return value ? value.split(",").map((item) => item.trim()).filter(Boolean) : [];
+}
+
+/** 将索引序列化为单个可读的 Markdown 文件；正文放在代码块中避免与索引结构混淆 */
+export function serializeIndex(entries: IndexEntry[]): string {
+	const sorted = [...entries].sort((a, b) => a.path.localeCompare(b.path));
+	const parts = [HEADER];
+	for (const entry of sorted) {
+		const meta = [
+			`- 标题: ${entry.title}`,
+			`- 创建: ${entry.created}|${entry.createdTs}`,
+			`- 修改: ${entry.mtime}`,
+			`- 签名: ${entry.indexSignature}`,
+			`- 标签: ${entry.tags.join(", ")}`,
+			`- 双链: ${entry.links.join(", ")}`,
+			`- 标题层级: ${entry.headings.join(" | ")}`,
+		];
+		if (entry.embedding?.length) meta.push(`- 向量: ${entry.embedding.join(",")}`);
+		parts.push(
+			`${SECTION_PREFIX}${entry.path}\n${meta.join("\n")}\n${SNIPPET_FENCE}\n${entry.snippet}\n\`\`\`\n`
+		);
+	}
+	return parts.join("\n");
+}
+
+/** 解析单文件 Markdown 索引，兼容缺失字段与空文件 */
+export function parseIndex(markdown: string): IndexEntry[] {
+	const sections = markdown.split(new RegExp(`^${SECTION_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "m"));
+	const entries: IndexEntry[] = [];
+	for (const rawSection of sections.slice(1)) {
+		const newline = rawSection.indexOf("\n");
+		if (newline === -1) continue;
+		const path = rawSection.slice(0, newline).trim();
+		if (!path) continue;
+		const body = rawSection.slice(newline + 1);
+		const fenceStart = body.indexOf(`${SNIPPET_FENCE}\n`);
+		if (fenceStart === -1) continue;
+		const metaText = body.slice(0, fenceStart);
+		const snippetStart = fenceStart + SNIPPET_FENCE.length + 1;
+		const fenceEnd = body.indexOf("\n```", snippetStart);
+		const snippet = (fenceEnd === -1 ? body.slice(snippetStart) : body.slice(snippetStart, fenceEnd)).trim();
+		const meta = new Map<string, string>();
+		for (const line of metaText.split("\n")) {
+			const match = line.match(/^- ([^:]+): (.*)$/);
+			if (match) meta.set(match[1], match[2]);
+		}
+		const createdParts = (meta.get("创建") ?? "|0").split("|");
+		const createdTs = Number(createdParts[1]) || 0;
+		const created = createdParts[0] || (createdTs ? new Date(createdTs).toISOString().slice(0, 10) : "");
+		const vectorRaw = meta.get("向量");
+		const signature = meta.get("签名") ?? "";
+		const signatureModel = signature.split("::")[0];
+		entries.push({
+			path,
+			title: meta.get("标题") ?? "",
+			created,
+			createdTs,
+			mtime: Number(meta.get("修改")) || 0,
+			indexSignature: signature,
+			tags: splitMeta(meta.get("标签") ?? ""),
+			links: splitMeta(meta.get("双链") ?? ""),
+			headings: (meta.get("标题层级") ?? "").split(" | ").filter(Boolean),
+			snippet,
+			embedding: vectorRaw ? vectorRaw.split(",").map(Number).filter(Number.isFinite) : undefined,
+			embeddingModel: signatureModel && signatureModel !== "none" ? signatureModel : undefined,
+		});
+	}
+	return entries;
+}
+
+/** 单文件 Markdown 索引保存在笔记库内，随库同步、多设备共享 */
 export class IndexStore {
-	private readonly baseDir: string;
+	private cache: Map<string, IndexEntry> | null = null;
 
 	constructor(
 		private readonly vault: Vault,
 		private readonly metadataCache: MetadataCache,
 		private readonly getSettings: () => AIPluginSettings,
-		configDir = ".obsidian"
-	) {
-		this.baseDir = `${configDir.replace(/\/+$/, "")}/plugins/ai-note-insights/index`;
+		private readonly configDir = ".obsidian"
+	) {}
+
+	get indexPath(): string {
+		return this.getSettings().indexPath.trim() || DEFAULT_INDEX_PATH;
 	}
 
-	getIndexPath(notePath: string): string {
-		return `${this.baseDir}/${notePath}.json`;
+	invalidate(): void {
+		this.cache = null;
 	}
 
-	isIndexPath(path: string): boolean {
-		return path.startsWith(`${this.baseDir}/`) && path.endsWith(".json");
+	async load(force = false): Promise<Map<string, IndexEntry>> {
+		if (this.cache && !force) return this.cache;
+		const file = this.vault.getAbstractFileByPath(this.indexPath);
+		if (!(file instanceof TFile)) {
+			this.cache = new Map();
+			return this.cache;
+		}
+		const markdown = await this.vault.cachedRead(file);
+		const entries = parseIndex(markdown);
+		this.cache = new Map(entries.map((entry) => [entry.path, entry]));
+		return this.cache;
 	}
 
 	async read(notePath: string): Promise<IndexEntry | null> {
-		const file = this.vault.getAbstractFileByPath(this.getIndexPath(notePath));
-		if (!(file instanceof TFile)) return null;
-		try {
-			const parsed = JSON.parse(await this.vault.cachedRead(file)) as IndexEntry;
-			return parsed && typeof parsed.path === "string" ? parsed : null;
-		} catch {
-			return null;
-		}
+		const cache = await this.load();
+		return cache.get(notePath) ?? null;
 	}
 
-	async save(entry: IndexEntry): Promise<void> {
-		const indexPath = this.getIndexPath(entry.path);
-		await this.ensureFolder(indexPath);
-		const content = JSON.stringify(entry);
-		const existing = this.vault.getAbstractFileByPath(indexPath);
-		if (existing instanceof TFile) {
-			await this.vault.modify(existing, content);
-		} else {
-			try {
-				await this.vault.create(indexPath, content);
-			} catch {
-				const created = this.vault.getAbstractFileByPath(indexPath);
-				if (created instanceof TFile) await this.vault.modify(created, content);
-				else throw new Error(`无法写入索引文件：${indexPath}`);
-			}
-		}
-	}
-
-	async remove(notePath: string): Promise<void> {
-		const file = this.vault.getAbstractFileByPath(this.getIndexPath(notePath));
-		if (file instanceof TFile) await this.vault.delete(file);
-	}
-
-	async list(): Promise<{ entries: IndexEntry[]; staleIndexPaths: string[] }> {
+	async list(): Promise<{ entries: IndexEntry[]; stalePaths: string[] }> {
+		const cache = await this.load(true);
 		const entries: IndexEntry[] = [];
-		const staleIndexPaths: string[] = [];
-		for (const file of this.vault.getFiles()) {
-			if (!this.isIndexPath(file.path)) continue;
-			let entry: IndexEntry | null = null;
-			try {
-				entry = JSON.parse(await this.vault.cachedRead(file)) as IndexEntry;
-			} catch {
-				staleIndexPaths.push(file.path);
-				continue;
-			}
-			const target = entry?.path ? this.vault.getAbstractFileByPath(entry.path) : null;
+		const stalePaths: string[] = [];
+		for (const entry of cache.values()) {
+			const target = this.vault.getAbstractFileByPath(entry.path);
 			if (!(target instanceof TFile)) {
-				staleIndexPaths.push(file.path);
+				stalePaths.push(entry.path);
 				continue;
 			}
 			entries.push(entry);
 		}
-		return { entries, staleIndexPaths };
+		return { entries, stalePaths };
 	}
 
-	async prune(staleIndexPaths: string[]): Promise<void> {
-		for (const path of staleIndexPaths) {
-			const file = this.vault.getAbstractFileByPath(path);
-			if (file instanceof TFile) await this.vault.delete(file);
+	async save(entry: IndexEntry): Promise<void> {
+		const cache = await this.load();
+		cache.set(entry.path, entry);
+		await this.flush(cache);
+	}
+
+	async saveMany(updated: IndexEntry[]): Promise<void> {
+		const cache = await this.load();
+		for (const entry of updated) cache.set(entry.path, entry);
+		await this.flush(cache);
+	}
+
+	async remove(notePath: string): Promise<void> {
+		const cache = await this.load();
+		if (!cache.delete(notePath)) return;
+		await this.flush(cache);
+	}
+
+	async prune(paths: string[]): Promise<void> {
+		const cache = await this.load();
+		let changed = false;
+		for (const path of paths) {
+			if (cache.delete(path)) changed = true;
+		}
+		if (changed) await this.flush(cache);
+	}
+
+	private async flush(cache: Map<string, IndexEntry>): Promise<void> {
+		const content = serializeIndex([...cache.values()]);
+		const existing = this.vault.getAbstractFileByPath(this.indexPath);
+		if (existing instanceof TFile) {
+			await this.vault.modify(existing, content);
+			return;
+		}
+		await this.ensureFolder(this.indexPath);
+		try {
+			await this.vault.create(this.indexPath, content);
+		} catch {
+			const created = this.vault.getAbstractFileByPath(this.indexPath);
+			if (created instanceof TFile) await this.vault.modify(created, content);
+			else throw new Error(`无法写入索引文件：${this.indexPath}`);
 		}
 	}
 
@@ -201,6 +292,16 @@ export class IndexStore {
 				: undefined,
 			indexSignature: buildIndexSignature(settings),
 		};
+	}
+
+	/** 清理 1.0.4 及之前保存在插件目录下的旧版 JSON 索引 */
+	async cleanupLegacy(): Promise<void> {
+		const legacyPrefix = `${this.configDir.replace(/\/+$/, "")}/plugins/ai-note-insights/index/`;
+		for (const file of this.vault.getFiles()) {
+			if (file.path.startsWith(legacyPrefix) && file.path.endsWith(".json")) {
+				await this.vault.delete(file);
+			}
+		}
 	}
 
 	private async ensureFolder(filePath: string): Promise<void> {

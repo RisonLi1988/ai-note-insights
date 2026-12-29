@@ -3,7 +3,7 @@ import { AIClient, AIRequestError, buildChatEndpoint } from "./ai-client";
 import { analyzeNote, type ProgressStage } from "./analyzer";
 import { isPathExcluded } from "./context";
 import { EmbeddingClient, isEmbeddingsEnabled } from "./embeddings";
-import { embeddingText, entryToContext, IndexStore, type IndexEntry } from "./index-store";
+import { embeddingText, entryToContext, IndexStore, isIndexFile, type IndexEntry } from "./index-store";
 import { rankIndexedEntries } from "./ranking";
 import { DEFAULT_SETTINGS, type AIPluginSettings } from "./settings";
 import { AINoteInsightsSettingTab } from "./settings-tab";
@@ -74,6 +74,10 @@ export default class AINoteInsightsPlugin extends Plugin {
 		this.addSettingTab(new AINoteInsightsSettingTab(this.app, this));
 
 		const onNoteChanged = (file: TAbstractFile): void => {
+			if (file.path === this.indexStore.indexPath) {
+				this.indexStore.invalidate();
+				return;
+			}
 			if (file instanceof TFile && file.extension === "md") this.scheduleIndex(file.path);
 		};
 		this.registerEvent(this.app.vault.on("create", onNoteChanged));
@@ -106,6 +110,7 @@ export default class AINoteInsightsPlugin extends Plugin {
 
 		this.app.workspace.onLayoutReady(() => {
 			void this.activateView();
+			void this.indexStore.cleanupLegacy();
 		});
 	}
 
@@ -234,6 +239,7 @@ export default class AINoteInsightsPlugin extends Plugin {
 			embeddingBaseUrl: this.settings.embeddingBaseUrl,
 			embeddingModel: this.settings.embeddingModel,
 			embeddingApiKey: this.settings.embeddingApiKey,
+			indexPath: this.settings.indexPath,
 		});
 		return `${file.path}@${file.stat.mtime}::${settingsKey}`;
 	}
@@ -245,7 +251,7 @@ export default class AINoteInsightsPlugin extends Plugin {
 	}
 
 	private scheduleIndex(path: string): void {
-		if (isPathExcluded(path, this.settings.excludeFolders)) return;
+		if (isIndexFile(path, this.settings) || isPathExcluded(path, this.settings.excludeFolders)) return;
 		this.cancelScheduledIndex(path);
 		const timer = setTimeout(() => {
 			this.indexTimers.delete(path);
@@ -257,7 +263,7 @@ export default class AINoteInsightsPlugin extends Plugin {
 	private async indexNote(path: string): Promise<IndexEntry | null> {
 		const file = this.app.vault.getAbstractFileByPath(path);
 		if (!(file instanceof TFile) || file.extension !== "md") return null;
-		if (isPathExcluded(path, this.settings.excludeFolders)) return null;
+		if (isIndexFile(path, this.settings) || isPathExcluded(path, this.settings.excludeFolders)) return null;
 		const existing = await this.indexStore.read(path);
 		if (this.indexStore.isFresh(existing, file)) return existing;
 		const entry = await this.indexStore.buildEntry(file);
@@ -282,26 +288,33 @@ export default class AINoteInsightsPlugin extends Plugin {
 
 	/** 首次分析或设置变更时补齐全库轻量索引；向量索引在后台增量生成，不阻塞分析 */
 	private async ensureIndex(currentFile: TFile): Promise<void> {
-		const { entries, staleIndexPaths } = await this.indexStore.list();
-		if (staleIndexPaths.length) void this.indexStore.prune(staleIndexPaths);
+		const { entries, stalePaths } = await this.indexStore.list();
+		const dirty = new Set(stalePaths);
 		const byPath = new Map(entries.map((entry) => [entry.path, entry]));
 
 		for (const entry of entries) {
-			if (isPathExcluded(entry.path, this.settings.excludeFolders)) {
-				void this.indexStore.remove(entry.path);
+			if (isIndexFile(entry.path, this.settings) || isPathExcluded(entry.path, this.settings.excludeFolders)) {
+				dirty.add(entry.path);
 				byPath.delete(entry.path);
 			}
 		}
 		const files = this.app.vault
 			.getMarkdownFiles()
-			.filter((file) => !isPathExcluded(file.path, this.settings.excludeFolders));
+			.filter(
+				(file) =>
+					!isIndexFile(file.path, this.settings) &&
+					!isPathExcluded(file.path, this.settings.excludeFolders)
+			);
+		const updated: IndexEntry[] = [];
 		for (const file of files) {
 			const existing = byPath.get(file.path) ?? null;
 			if (this.indexStore.isFresh(existing, file)) continue;
 			const entry = await this.indexStore.buildEntry(file);
-			await this.indexStore.save(entry);
+			updated.push(entry);
 			byPath.set(file.path, entry);
 		}
+		if (dirty.size > 0) await this.indexStore.prune([...dirty]);
+		if (updated.length > 0) await this.indexStore.saveMany(updated);
 		if (isEmbeddingsEnabled(this.settings)) {
 			const currentEntry = byPath.get(currentFile.path);
 			if (currentEntry && !currentEntry.embedding?.length) {
@@ -340,13 +353,15 @@ export default class AINoteInsightsPlugin extends Plugin {
 				if (batchTexts.length === 0) continue;
 				try {
 					const vectors = await client.embed(batchTexts, this.embeddingAbort.signal);
+					const updated: IndexEntry[] = [];
 					for (let j = 0; j < batchPaths.length; j++) {
 						const entry = await this.indexStore.read(batchPaths[j]);
 						if (!entry) continue;
 						entry.embedding = vectors[j];
 						entry.embeddingModel = this.settings.embeddingModel.trim();
-						await this.indexStore.save(entry);
+						updated.push(entry);
 					}
+					if (updated.length) await this.indexStore.saveMany(updated);
 				} catch (error) {
 					console.warn("[AI 笔记洞察] 批量生成向量失败，稍后重试", error);
 					break;
@@ -358,15 +373,19 @@ export default class AINoteInsightsPlugin extends Plugin {
 	}
 
 	async rebuildIndex(): Promise<void> {
-		const { entries } = await this.indexStore.list();
-		for (const entry of entries) await this.indexStore.remove(entry.path);
+		const indexFile = this.app.vault.getAbstractFileByPath(this.indexStore.indexPath);
+		if (indexFile instanceof TFile) await this.app.vault.delete(indexFile);
+		this.indexStore.invalidate();
 		const files = this.app.vault
 			.getMarkdownFiles()
-			.filter((file) => !isPathExcluded(file.path, this.settings.excludeFolders));
-		for (const file of files) {
-			const entry = await this.indexStore.buildEntry(file);
-			await this.indexStore.save(entry);
-		}
+			.filter(
+				(file) =>
+					!isIndexFile(file.path, this.settings) &&
+					!isPathExcluded(file.path, this.settings.excludeFolders)
+			);
+		const rebuilt: IndexEntry[] = [];
+		for (const file of files) rebuilt.push(await this.indexStore.buildEntry(file));
+		await this.indexStore.saveMany(rebuilt);
 		if (isEmbeddingsEnabled(this.settings)) {
 			void this.enrichEmbeddings([], files.map((file) => file.path));
 		}

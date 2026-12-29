@@ -107,10 +107,39 @@ export class AINoteInsightsSettingTab extends PluginSettingTab {
 					})
 			);
 
-		containerEl.createEl("h3", { text: "语义索引（可选）" });
+		containerEl.createEl("h3", { text: "索引与语义检索" });
+
+		new Setting(containerEl)
+			.setName("索引文件路径")
+			.setDesc("保存在笔记库中的单个 Markdown 文件，随笔记库同步、多设备共享；修改后会自动生成新索引")
+			.addText((text) =>
+				text
+					.setPlaceholder("AI 笔记洞察索引.md")
+					.setValue(this.plugin.settings.indexPath)
+					.onChange(async (value) => {
+						this.plugin.settings.indexPath = value.trim() || "AI 笔记洞察索引.md";
+						await this.plugin.saveSettings();
+					})
+			);
+
+		new Setting(containerEl)
+			.setName("重建索引")
+			.setDesc("清除并重新生成索引文件（含向量），用于模型或设置变更后刷新")
+			.addButton((button) =>
+				button.setButtonText("重建").onClick(async () => {
+					button.setDisabled(true);
+					try {
+						await this.plugin.rebuildIndex();
+						new Notice("索引已重建");
+					} finally {
+						button.setDisabled(false);
+					}
+				})
+			);
+
 		containerEl.createEl("p", {
 			cls: "setting-item-description",
-			text: "配置 Embeddings 接口后，会为每篇笔记生成向量并保存在库内 .obsidian/plugins/ai-note-insights/index/，多设备共享、避免重复索引；留空则仅使用本地关键词与标签双链索引。推荐本地 Ollama：地址 http://localhost:11434/v1，模型 nomic-embed-text 或 bge-m3。",
+			text: "配置 Embeddings 接口后，会为每篇笔记生成向量并写入上述索引文件，多设备共享、避免重复索引；留空则仅使用本地关键词与标签双链索引。推荐本地 Ollama：地址 http://localhost:11434/v1，模型 nomic-embed-text 或 bge-m3。",
 		});
 
 		new Setting(containerEl)
@@ -152,21 +181,6 @@ export class AINoteInsightsSettingTab extends PluginSettingTab {
 						await this.plugin.saveSettings();
 					});
 			});
-
-		new Setting(containerEl)
-			.setName("重建索引")
-			.setDesc("清除并重新生成全库索引（含向量），用于模型或设置变更后刷新")
-			.addButton((button) =>
-				button.setButtonText("重建").onClick(async () => {
-					button.setDisabled(true);
-					try {
-						await this.plugin.rebuildIndex();
-						new Notice("索引已重建");
-					} finally {
-						button.setDisabled(false);
-					}
-				})
-			);
 
 		new Setting(containerEl)
 			.setName("排除文件夹")
